@@ -223,8 +223,20 @@ def init_db():
             attributes TEXT DEFAULT '{}',
             active INTEGER DEFAULT 1,
             created_at TEXT DEFAULT '',
-            updated_at TEXT DEFAULT ''
+            updated_at TEXT DEFAULT '',
+            original_caption TEXT DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS product_images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            file_id TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_product_images_product
+            ON product_images(product_id, position, id);
 
         CREATE TABLE IF NOT EXISTS variants (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -362,6 +374,7 @@ def init_db():
             "products": {
                 "description": "TEXT DEFAULT ''",
                 "image_file_id": "TEXT DEFAULT ''",
+                "original_caption": "TEXT DEFAULT ''",
 
                 # جدید
                 "category": "TEXT DEFAULT 'other'",
@@ -756,6 +769,7 @@ def update_product(product_id, **fields):
         "active",
         "category",
         "attributes",
+        "original_caption",
     }
 
     data = {}
@@ -808,6 +822,143 @@ def update_product(product_id, **fields):
         )
 
         return cursor.rowcount > 0
+
+
+
+# =========================================================
+# ثبت محصول از کپشن و چند تصویر
+# =========================================================
+
+def create_product_from_intake(
+    title, description, original_caption, category,
+    attributes, variant_title, price, stock, image_file_ids
+):
+    title = str(title or "").strip()
+    description = str(description or "")
+    original_caption = str(original_caption or "")
+    category = str(category or "other").strip()
+    variant_title = str(variant_title or "پیش‌فرض").strip()
+    price = int(price)
+    stock = int(stock)
+    attributes = normalize_attributes(attributes)
+    image_file_ids = [
+        str(item).strip() for item in (image_file_ids or [])
+        if str(item).strip()
+    ]
+
+    if not title or not variant_title:
+        raise ValueError("عنوان محصول و تنوع الزامی است.")
+    if price <= 0 or stock < 0:
+        raise ValueError("قیمت یا موجودی نامعتبر است.")
+    if not image_file_ids:
+        raise ValueError("حداقل یک تصویر لازم است.")
+
+    timestamp = now()
+    with connect() as con:
+        product_id = insert_dynamic(
+            con, "products",
+            {
+                "title": title,
+                "description": description,
+                "original_caption": original_caption,
+                "image_file_id": image_file_ids[0],
+                "category": category,
+                "attributes": json_dumps(attributes),
+                "active": 1,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+        )
+        insert_dynamic(
+            con, "variants",
+            {
+                "product_id": product_id,
+                "title": variant_title,
+                "price": price,
+                "stock": stock,
+                "attributes": json_dumps({}),
+                "active": 1,
+                "created_at": timestamp,
+            }
+        )
+        for position, file_id in enumerate(image_file_ids):
+            insert_dynamic(
+                con, "product_images",
+                {
+                    "product_id": product_id,
+                    "file_id": file_id,
+                    "position": position,
+                    "created_at": timestamp,
+                }
+            )
+    return product_id
+
+
+def get_product_images(product_id):
+    product_id = int(product_id)
+    with connect() as con:
+        rows = con.execute(
+            """
+            SELECT file_id FROM product_images
+            WHERE product_id = ?
+            ORDER BY position, id
+            """,
+            (product_id,)
+        ).fetchall()
+        images = [
+            str(row["file_id"]).strip()
+            for row in rows
+            if str(row["file_id"] or "").strip()
+        ]
+        if images:
+            return images
+        row = con.execute(
+            "SELECT image_file_id FROM products WHERE id = ?",
+            (product_id,)
+        ).fetchone()
+        fallback = str(row["image_file_id"] or "").strip() if row else ""
+        return [fallback] if fallback else []
+
+
+def save_product_images(product_id, image_file_ids):
+    product_id = int(product_id)
+    image_file_ids = [
+        str(item).strip() for item in (image_file_ids or [])
+        if str(item).strip()
+    ]
+    if not image_file_ids:
+        return False
+
+    timestamp = now()
+    with connect() as con:
+        exists = con.execute(
+            "SELECT id FROM products WHERE id = ?",
+            (product_id,)
+        ).fetchone()
+        if not exists:
+            return False
+        con.execute(
+            "DELETE FROM product_images WHERE product_id = ?",
+            (product_id,)
+        )
+        for position, file_id in enumerate(image_file_ids):
+            insert_dynamic(
+                con, "product_images",
+                {
+                    "product_id": product_id,
+                    "file_id": file_id,
+                    "position": position,
+                    "created_at": timestamp,
+                }
+            )
+        con.execute(
+            """
+            UPDATE products SET image_file_id = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (image_file_ids[0], timestamp, product_id)
+        )
+    return True
 
 
 def toggle_product(product_id):
