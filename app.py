@@ -3,6 +3,7 @@ import logging
 import hashlib
 import hmac
 import json
+import re
 
 import config
 import db
@@ -52,6 +53,9 @@ def admin_home():
 
     if not has_button("📢 انتشار پیام عمومی"):
         rows.insert(4, [{"text": "📢 انتشار پیام عمومی"}])
+
+    if not has_button("📥 ثبت محصول با کپشن"):
+        rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
 
     return keyboard
 
@@ -166,6 +170,7 @@ CATEGORY_NAMES = {
     "clothing": "👕 پوشاک",
     "shoes": "👟 کفش",
     "watches": "⌚ ساعت",
+    "watch": "⌚ ساعت",
     "other": "📦 سایر"
 }
 
@@ -268,6 +273,175 @@ def parse_attributes_text(text):
             result[key] = value
 
     return result
+
+
+
+# ==================================================
+# دریافت محصول از روی کپشن اصلی
+# ==================================================
+
+def parse_caption_product(caption):
+    raw = str(caption or "")
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+
+    title = ""
+    for line in lines:
+        normalized = normalize_digits(line)
+        if re.fullmatch(r"[#＃]?\s*\d{3,}", normalized):
+            continue
+        if ("ID" in line.upper() or "کد" in line or "شناسه" in line) and re.search(r"\d", normalized):
+            continue
+        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line):
+            continue
+        if line.startswith(("#", "＃")):
+            continue
+        title = line[:120]
+        break
+
+    if not title:
+        title = "محصول جدید"
+
+    lower = raw.lower()
+    category = "other"
+    if any(word in lower for word in ("ساعت", "موتور", "کرنومتر", "قطر صفحه", "ضدآب", "ضد آب")):
+        category = "watch"
+    elif any(word in lower for word in ("کفش", "کتانی", "صندل", "بوت", "اسنیکر")):
+        category = "shoes"
+    elif any(word in lower for word in ("تیشرت", "تی‌شرت", "پیراهن", "شلوار", "هودی", "مانتو", "لباس", "پوشاک")):
+        category = "clothing"
+
+    price = None
+    for line in lines:
+        if not any(word in line for word in ("قیمت", "تومان", "تومن")):
+            continue
+        normalized_line = normalize_digits(line)
+        match = re.search(r"([0-9][0-9,٬.]*)", normalized_line)
+        if match:
+            digits = re.sub(r"[^0-9]", "", match.group(1))
+            if digits and int(digits) > 0:
+                price = int(digits)
+                break
+
+    labels = {
+        "برند": "brand",
+        "مدل": "model",
+        "رنگ": "color",
+        "سایز": "size",
+        "جنس": "material",
+        "جنس بند": "strap_material",
+        "جنس قاب": "case_material",
+        "نوع موتور": "movement",
+        "قطر صفحه": "dial_diameter",
+        "مناسب برای": "suitable_for",
+        "ضدآب": "water_resistance",
+        "ضد آب": "water_resistance",
+    }
+    attributes = {}
+    for line in lines:
+        if ":" in line:
+            key, value = line.split(":", 1)
+        elif "：" in line:
+            key, value = line.split("：", 1)
+        elif "=" in line:
+            key, value = line.split("=", 1)
+        else:
+            continue
+        key = key.strip().replace(" ", "")
+        value = value.strip()
+        for label, field in labels.items():
+            if key == label.replace(" ", "") and value:
+                attributes[field] = value
+                break
+
+    return {
+        "title": title,
+        "category": category,
+        "price": price,
+        "attributes": attributes,
+    }
+
+
+def begin_product_intake(user, chat):
+    if not admin_required(user):
+        send(chat, "دسترسی مدیریت معتبر نیست.")
+        return
+
+    set_admin_state(
+        user,
+        "admin_product_intake_collect",
+        {"images": [], "caption": ""}
+    )
+    send(
+        chat,
+        "📥 ثبت محصول با کپشن اصلی\n\n"
+        "۱) عکس اول را همراه کپشن اصلی محصول بفرست.\n"
+        "۲) عکس‌های بعدی را هم پشت‌سرهم ارسال کن.\n"
+        "۳) وقتی تمام شد، «پایان تصاویر» را بفرست.\n\n"
+        "کپشن اصلی بدون بازنویسی ذخیره و در کانال منتشر می‌شود.\n"
+        "برای لغو: /cancel"
+    )
+
+
+def show_product_intake_preview(user, chat, payload):
+    images = payload.get("images") or []
+    if not images or not payload.get("caption"):
+        send(chat, "تصویر یا کپشن اصلی محصول ناقص است.")
+        return
+
+    parsed = payload.get("parsed") or {}
+    price = safe_int(payload.get("price"))
+    category = parsed.get("category", "other")
+    category_label = CATEGORY_NAMES.get(category, "📦 سایر")
+    attributes = parsed.get("attributes") or {}
+
+    preview = (
+        "🔎 پیش‌نمایش محصول\n\n"
+        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\n"
+        f"دسته‌بندی: {category_label}\n"
+        f"قیمت: {money(price)}\n"
+        f"موجودی اولیه: {safe_int(payload.get('stock'))}\n"
+        f"تعداد تصاویر: {len(images)}\n"
+        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\n\n"
+        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n"
+        f"{payload.get('caption')}"
+    )
+
+    keyboard = inline([
+        [{"text": "✅ تأیید و ثبت محصول", "callback_data": "product_intake_confirm"}],
+        [{"text": "❌ لغو ثبت", "callback_data": "product_intake_cancel"}],
+    ])
+
+    set_admin_state(user, "admin_product_intake_preview", payload)
+    try:
+        api.send_photo(chat, images[0], "تصویر پیش‌نمایش محصول")
+        for image_id in images[1:]:
+            api.send_photo(chat, image_id, "تصویر دیگر محصول")
+    except Exception:
+        log.exception("Product intake preview image failed")
+
+    send(chat, preview, keyboard)
+
+
+def finish_product_intake_images(user, chat, payload):
+    if not payload.get("images"):
+        send(chat, "هنوز تصویری دریافت نشده است.")
+        return
+
+    if not payload.get("caption"):
+        send(chat, "کپشن اصلی روی عکس اول پیدا نشد. عملیات را لغو و عکس اول را همراه کپشن دوباره ارسال کن.")
+        return
+
+    parsed = parse_caption_product(payload["caption"])
+    payload["parsed"] = parsed
+
+    if not parsed.get("price"):
+        set_admin_state(user, "admin_product_intake_price", payload)
+        send(chat, "قیمت محصول در کپشن به‌طور مطمئن پیدا نشد. قیمت را به تومان وارد کن:")
+        return
+
+    payload["price"] = parsed["price"]
+    set_admin_state(user, "admin_product_intake_stock", payload)
+    send(chat, f"قیمت استخراج‌شده: {money(parsed['price'])}\nموجودی اولیه محصول را وارد کن:")
 
 
 def attrs_to_text(attributes):
@@ -484,18 +658,18 @@ def show_product(chat, product_id):
 
     keyboard = variants(options)
 
-    image_file_id = str(
-        product.get("image_file_id") or ""
-    ).strip()
+    try:
+        image_ids = db.get_product_images(product_id)
+    except Exception:
+        log.exception("Product image list failed: product_id=%s", product_id)
+        image_ids = [str(product.get("image_file_id") or "").strip()]
 
-    if image_file_id:
+    image_ids = [item for item in image_ids if item]
+    if image_ids:
         try:
-            api.send_photo(
-                chat,
-                image_file_id,
-                caption,
-                keyboard=keyboard
-            )
+            api.send_photo(chat, image_ids[0], caption, keyboard=keyboard)
+            for image_id in image_ids[1:]:
+                api.send_photo(chat, image_id, "تصویر دیگر محصول")
             return
         except Exception:
             log.exception(
@@ -1134,6 +1308,42 @@ def process_photo(user, chat, message):
 
     state, payload = state_payload(user)
 
+    if state == "admin_product_intake_collect":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+
+        photos = message.get("photo") or []
+        if not photos:
+            send(chat, "تصویر معتبر دریافت نشد.")
+            return
+
+        file_id = str(photos[-1].get("file_id") or "").strip()
+        if not file_id:
+            send(chat, "شناسه تصویر معتبر نیست.")
+            return
+
+        images = payload.setdefault("images", [])
+        if file_id not in images:
+            if len(images) >= 10:
+                send(chat, "حداکثر ۱۰ تصویر برای هر محصول پذیرفته می‌شود.")
+                return
+            images.append(file_id)
+
+        incoming_caption = message.get("caption")
+        if not payload.get("caption") and incoming_caption is not None:
+            payload["caption"] = str(incoming_caption)
+
+        if len(images) == 1 and not payload.get("caption"):
+            send(chat, "عکس اول باید همراه کپشن اصلی محصول باشد. این عکس ثبت نشد؛ دوباره همراه کپشن بفرست.")
+            images.clear()
+            return
+
+        set_admin_state(user, "admin_product_intake_collect", payload)
+        send(chat, f"✅ تصویر {len(images)} دریافت شد. عکس‌های دیگر را بفرست یا «پایان تصاویر» را ارسال کن.")
+        return
+
     if state == "support":
         photos = message.get("photo") or []
 
@@ -1555,6 +1765,7 @@ def show_admin_product(chat, product_id):
     send(chat, text, menu)
 
 
+
 def publish_product_to_channel(user, chat, product_id):
     product = db.get_product(product_id)
 
@@ -1566,60 +1777,26 @@ def publish_product_to_channel(user, chat, product_id):
         send(chat, "محصول غیرفعال است.")
         return
 
-    image_file_id = str(
-        product.get("image_file_id") or ""
-    ).strip()
+    try:
+        image_ids = db.get_product_images(product_id)
+    except Exception:
+        log.exception("Product images lookup failed")
+        image_ids = [str(product.get("image_file_id") or "").strip()]
 
-    if not image_file_id:
-        send(chat, "برای محصول عکس ثبت نشده است.")
+    image_ids = [
+        str(item).strip()
+        for item in image_ids
+        if str(item).strip()
+    ]
+
+    if not image_ids:
+        send(chat, "برای محصول تصویری ثبت نشده است.")
         return
 
-    options = db.get_variants(
-        product_id,
-        active_only=True
-    )
-
+    options = db.get_variants(product_id, active_only=True)
     if not options:
         send(chat, "محصول تنوع فعال ندارد.")
         return
-
-    prices = [
-        safe_int(item.get("price"))
-        for item in options
-    ]
-
-    min_price = min(prices) if prices else 0
-
-    lines = [
-        f"🛍 {product['title']}",
-        "",
-        f"دسته‌بندی: {product_category(product)}"
-    ]
-
-    description = product.get("description") or ""
-
-    if description:
-        lines.extend([
-            "",
-            description
-        ])
-
-    attrs = product_attributes_text(product)
-
-    if attrs:
-        lines.extend([
-            "",
-            attrs
-        ])
-
-    lines.extend([
-        "",
-        f"💰 قیمت از: {money(min_price)}",
-        "",
-        "برای مشاهده همه تنوع‌ها و خرید روی دکمه زیر بزنید."
-    ])
-
-    caption = "\n".join(lines)
 
     bot_username = str(
         getattr(config, "BOT_USERNAME", "")
@@ -1630,29 +1807,55 @@ def publish_product_to_channel(user, chat, product_id):
         return
 
     product_url = (
-        f"https://ble.ir/"
-        f"{bot_username}"
+        f"https://ble.ir/{bot_username}"
         f"?start=product_{int(product_id)}"
     )
 
     keyboard = inline([[
-        {
-            "text": "🛒 خرید",
-            "url": product_url
-        }
+        {"text": "🛒 خرید", "url": product_url}
     ]])
 
+    original_caption = str(
+        product.get("original_caption")
+        or product.get("description")
+        or ""
+    )
+
     try:
-        api.send_photo(
+        # ساخت آلبوم تصاویر
+        media = []
+
+        for index, image_id in enumerate(image_ids):
+            item = {
+                "type": "photo",
+                "media": image_id
+            }
+
+            # کپشن فقط روی تصویر اول قرار می‌گیرد
+            if index == 0 and original_caption:
+                item["caption"] = original_caption
+
+            media.append(item)
+
+        # ارسال تمام تصاویر به شکل آلبوم
+        api.send_media_group(
             config.CHANNEL_ID,
-            image_file_id,
-            caption,
-            keyboard=keyboard
+            media
+        )
+
+        # دکمه خرید زیر پیام جداگانه
+        send(
+            config.CHANNEL_ID,
+            "برای مشاهده تنوع‌ها و خرید محصول، از دکمه زیر استفاده کنید.",
+            keyboard
         )
 
     except Exception:
-        log.exception("Channel publication failed")
-        send(chat, "انتشار محصول ناموفق بود.")
+        log.exception("Channel album publication failed")
+        send(
+            chat,
+            "انتشار آلبوم ناموفق بود. قبل از تلاش دوباره کانال را بررسی کن."
+        )
         return
 
     db.admin_log(
@@ -1661,10 +1864,8 @@ def publish_product_to_channel(user, chat, product_id):
         f"product_id={product_id}"
     )
 
-    send(
-        chat,
-        "✅ محصول با مشخصات و دکمه خرید در کانال منتشر شد."
-    )
+    send(chat, "✅ آلبوم تصاویر محصول منتشر شد.")
+
 
 
 def show_admin_variants(chat, product_id):
@@ -1823,6 +2024,36 @@ def process_admin_state(user, chat, text, state, payload):
     # ----------------------------------------------
     # پاسخ پشتیبانی
     # ----------------------------------------------
+
+    if state == "admin_product_intake_collect":
+        if text in ("پایان تصاویر", "اتمام تصاویر", "تمام تصاویر"):
+            finish_product_intake_images(user, chat, payload)
+        else:
+            send(chat, "عکس‌های محصول را ارسال کن؛ برای پایان، «پایان تصاویر» را بفرست.")
+        return True
+
+    if state == "admin_product_intake_price":
+        price = parse_positive_int(text)
+        if price is None:
+            send(chat, "قیمت معتبر نیست. مبلغ را فقط به تومان و به‌صورت عدد مثبت وارد کن.")
+            return True
+        payload["price"] = price
+        set_admin_state(user, "admin_product_intake_stock", payload)
+        send(chat, "موجودی اولیه محصول را وارد کن:")
+        return True
+
+    if state == "admin_product_intake_stock":
+        normalized = normalize_digits(text).strip()
+        if not normalized.isascii() or not normalized.isdigit():
+            send(chat, "موجودی باید عدد صحیح و غیرمنفی باشد.")
+            return True
+        payload["stock"] = int(normalized)
+        show_product_intake_preview(user, chat, payload)
+        return True
+
+    if state == "admin_product_intake_preview":
+        send(chat, "برای ثبت یا لغو، از دکمه‌های پیش‌نمایش استفاده کن.")
+        return True
 
     if state == "admin_support_reply":
         customer_id = safe_int(
@@ -2680,6 +2911,10 @@ def process_message(message):
 
     if admin_required(user):
 
+        if text == "📥 ثبت محصول با کپشن":
+            begin_product_intake(user, chat)
+            return
+
         if text == "➕ افزودن محصول":
             db.set_state(
                 user,
@@ -2860,6 +3095,51 @@ def process_callback(callback):
     answer_callback(callback_id)
 
     if not user or not chat:
+        return
+
+
+    if data in ("product_intake_confirm", "product_intake_cancel"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        state, payload = state_payload(user)
+        if state != "admin_product_intake_preview":
+            send(chat, "پیش‌نمایش منقضی شده است. دوباره محصول را ثبت کن.")
+            return
+
+        if data == "product_intake_cancel":
+            clear_state(user)
+            send(chat, "ثبت محصول لغو شد.", admin_home())
+            return
+
+        parsed = payload.get("parsed") or {}
+        try:
+            product_id = db.create_product_from_intake(
+                title=parsed.get("title") or "محصول جدید",
+                description=payload.get("caption") or "",
+                original_caption=payload.get("caption") or "",
+                category=parsed.get("category") or "other",
+                attributes=parsed.get("attributes") or {},
+                variant_title="پیش‌فرض",
+                price=payload.get("price"),
+                stock=payload.get("stock", 0),
+                image_file_ids=payload.get("images") or []
+            )
+        except Exception:
+            log.exception("Caption product intake save failed")
+            send(chat, "ثبت محصول انجام نشد. اطلاعات را بررسی و دوباره تلاش کن.")
+            return
+
+        clear_state(user)
+        db.admin_log(user, "add_product_from_caption", f"product_id={product_id}")
+        send(
+            chat,
+            f"✅ محصول «{parsed.get('title') or 'محصول جدید'}» با {len(payload.get('images') or [])} تصویر ثبت شد."
+            "کپشن اصلی بدون تغییر ذخیره شد. برای اصلاح قیمت و موجودی، از مدیریت تنوع‌ها استفاده کن.",
+            admin_home()
+        )
         return
 
     # ----------------------------------------------
