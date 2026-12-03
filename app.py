@@ -289,6 +289,8 @@ def parse_caption_product(caption):
         normalized = normalize_digits(line)
         if re.fullmatch(r"[#＃]?\s*\d{3,}", normalized):
             continue
+        if ("ID" in line.upper() or "کد" in line or "شناسه" in line) and re.search(r"\d", normalized):
+            continue
         if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line):
             continue
         if line.startswith(("#", "＃")):
@@ -1799,9 +1801,11 @@ def publish_product_to_channel(user, chat, product_id):
     keyboard = inline([[{"text": "🛒 خرید", "url": product_url}]])
 
     # کپشن اصلی دقیقاً همان متن ثبت‌شده است؛ هیچ مشخصه‌ای به آن اضافه نمی‌شود.
-    original_caption = product.get("original_caption")
-    if original_caption is None:
-        original_caption = product.get("description") or ""
+    original_caption = (
+        product.get("original_caption")
+        or product.get("description")
+        or ""
+    )
     original_caption = str(original_caption)
 
     try:
