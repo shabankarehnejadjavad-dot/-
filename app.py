@@ -411,17 +411,13 @@ def show_product_intake_preview(user, chat, payload):
 
     set_admin_state(user, "admin_product_intake_preview", payload)
     try:
-        api.send_photo(
-            chat,
-            images[0],
-            caption=preview[:3900],
-            keyboard=keyboard
-        )
+        api.send_photo(chat, images[0], "تصویر پیش‌نمایش محصول")
         for image_id in images[1:]:
             api.send_photo(chat, image_id, "تصویر دیگر محصول")
     except Exception:
         log.exception("Product intake preview image failed")
-        send(chat, preview[:3900], keyboard)
+
+    send(chat, preview, keyboard)
 
 
 def finish_product_intake_images(user, chat, payload):
