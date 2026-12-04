@@ -1823,32 +1823,12 @@ def publish_product_to_channel(user, chat, product_id):
 
     try:
         # ساخت آلبوم تصاویر
-        media = []
-
-        for index, image_id in enumerate(image_ids):
-            item = {
-                "type": "photo",
-                "media": image_id
-            }
-
-            # کپشن فقط روی تصویر اول قرار می‌گیرد
-            if index == 0 and original_caption:
-                item["caption"] = original_caption
-
-            media.append(item)
-
-        # ارسال تمام تصاویر به شکل آلبوم
-        api.send_media_group(
-            config.CHANNEL_ID,
-            media
-        )
-
-        # دکمه خرید زیر پیام جداگانه
-        send(
-            config.CHANNEL_ID,
-            "برای مشاهده تنوع‌ها و خرید محصول، از دکمه زیر استفاده کنید.",
-            keyboard
-        )
+        api.send_photo(
+    config.CHANNEL_ID,
+    image_ids[0],
+    original_caption,
+    keyboard
+)
 
     except Exception:
         log.exception("Channel album publication failed")
